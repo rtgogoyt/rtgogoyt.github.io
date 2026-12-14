@@ -66,9 +66,11 @@ input[type=date]{color-scheme:dark}
 .meter{margin-bottom:16px}.meter:last-child{margin-bottom:0}
 .meter .lab{display:flex;justify-content:space-between;gap:10px;font-size:15px;margin-bottom:8px;flex-wrap:wrap}
 .meter .lab span:last-child{color:var(--mut)}
-.bar{height:10px;background:var(--card2);border-radius:6px;overflow:hidden;position:relative}
+.bar{height:10px;background:var(--card2);border-radius:6px;overflow:hidden;position:relative;display:flex}
 .bar i{display:block;height:100%;background:var(--bar);border-radius:6px;transition:width .4s}
 .bar i.over{background:var(--warn)}
+.bar i.fx{background:#6b6b72;border-radius:6px 0 0 6px}.bar i.fx+i{border-radius:0 6px 6px 0}
+.lg{display:inline-block;width:10px;height:10px;border-radius:3px;vertical-align:-1px;margin-right:4px}
 .bar b{position:absolute;top:0;bottom:0;width:2px;background:var(--inc)}
 .note{font-size:13px;color:var(--mut);margin:6px 0 0}
 .over-t{color:var(--warn)!important;font-weight:600}
@@ -274,11 +276,20 @@ function banner(){const st=$("st");
     $("goBk").onclick=()=>show("set")}
   else st.textContent=""}
 
-function meter(el,label,spent,cap,hint){
-  const pct=cap>0?spent/cap*100:0,over=spent>cap&&cap>0,left=cap-spent;
+function meter(el,label,spent,cap,hint,fixed,daysLeft,fixedPlan){
+  // fixed costs land on day 1, so the pace line starts after them and only the rest is spread over the month
+  fixed=fixed||0;const base=Math.max(fixed,fixedPlan||0);
+  const pct=cap>0?spent/cap*100:0,over=spent>cap&&cap>0,left=cap-spent,fp=cap>0?Math.min(fixed/cap*100,100):0;
+  const pace=hint!=null&&cap>0?(base+(Math.max(cap-base,0))*hint/100)/cap*100:null;
+  const bar=over?`<i class="over" style="width:100%"></i>`:(fixed>0?`<i class="fx" style="width:${fp}%"></i>`:"")+`<i style="width:${Math.max(Math.min(pct,100)-fp,0)}%"></i>`;
+  let tip="";
+  if(cap>0&&!over){const free=cap-Math.max(spent,spent-fixed+base);
+    tip=daysLeft?"還剩 "+fmt(left)+(base>fixed?"（含還沒扣的固定 "+fmt(base-fixed)+"）":"")+"，接下來每天約可花 "+fmt(Math.max(Math.floor(free/daysLeft),0)):"還剩 "+fmt(left);
+    if(pace!=null&&fixed>0)tip+=`<br><span class="lg" style="background:#6b6b72"></span>固定 ${fmt(fixed)}　<span class="lg" style="background:var(--inc);width:3px"></span>照進度今天該花到的位置`;
+    else if(pace!=null)tip+="（綠線是照進度今天該花到的位置）"}
   el.innerHTML=`<div class="lab"><span>${label}</span><span class="${over?"over-t":""}">${fmt(spent)} / ${fmt(cap)}</span></div>
-  <div class="bar"><i class="${over?"over":""}" style="width:${Math.min(pct,100)}%"></i>${hint!=null?`<b style="left:${Math.min(hint,100)}%"></b>`:""}</div>
-  <p class="note ${over?"over-t":""}">${cap>0?(over?"已超出 "+fmt(-left):"還剩 "+fmt(left)+(hint!=null?"（綠線是今天在本月的位置）":"")):"尚未設定上限"}</p>`}
+  <div class="bar">${bar}${pace!=null?`<b style="left:${Math.min(pace,100)}%"></b>`:""}</div>
+  <p class="note ${over?"over-t":""}">${cap>0?(over?"已超出 "+fmt(-left):tip):"尚未設定上限"}</p>`}
 
 function render(){
   const rows=all.filter(r=>r.date&&r.date.slice(0,7)===month);
@@ -286,10 +297,12 @@ function render(){
   for(const r of rows){if(r.type==="in")tin+=r.amount;else{tout+=r.amount;by[r.cat]=(by[r.cat]||0)+r.amount}}
   $("sIn").textContent=fmt(tin);$("sOut").textContent=fmt(tout);
   const net=tin-tout;$("sNet").textContent=(net<0?"−":"")+fmt(Math.abs(net));$("sNet").style.color=net<0?"var(--warn)":"";
-  const t=today();let hint=null;
-  if(t.slice(0,7)===month){const[y,m,d]=t.split("-").map(Number);hint=d/new Date(y,m,0).getDate()*100}
-  meter($("mTot"),"總支出",tout,budget.total,hint);
-  meter($("mEat"),"外食",by["外食"]||0,budget.eat,hint);
+  const t=today();let hint=null,dl=0;
+  if(t.slice(0,7)===month){const[y,m,d]=t.split("-").map(Number),dim=new Date(y,m,0).getDate();hint=d/dim*100;dl=dim-d+1}
+  let fx=0;for(const r of rows)if(r.type!=="in"&&String(r.note).endsWith("（固定）"))fx+=r.amount;
+  const fxPlan=Array.isArray(rec)?rec.filter(x=>x.on&&!IN.includes(x.cat)&&(!x.start||x.start<=month)).reduce((a,x)=>a+(Number(x.amount)||0),0):0;
+  meter($("mTot"),"總支出",tout,budget.total,hint,fx,dl,t.slice(0,7)===month?fxPlan:0);
+  meter($("mEat"),"外食",by["外食"]||0,budget.eat,hint,0,dl,0);
   const cs=Object.entries(by).sort((a,b)=>b[1]-a[1]),max=cs.length?cs[0][1]:1;
   $("cats").innerHTML=cs.length?cs.map(([c,v])=>`<li><span>${esc(c)}</span><div class="bar"><i style="width:${v/max*100}%"></i></div><span class="num">${fmt(v)}</span></li>`).join(""):`<li class="empty" style="display:block">這個月還沒有支出</li>`;
   const days={};for(const r of rows)(days[r.date]=days[r.date]||[]).push(r);
