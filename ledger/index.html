@@ -207,7 +207,7 @@ nav.tabs button[aria-current=page]{color:var(--ink);font-weight:600}
 <div class="toast" id="toast" role="status"><span id="tmsg"></span><button id="undo" type="button">復原</button></div>
 <script>
 {
-const OUT=["外食","伙食","房租","水電瓦斯","電話網路","交通","日用品","娛樂訂閱","孝親費","保險","醫療","醫美","健身","頭髮","衣物","家電3C","旅行","紅包禮金","其他"];
+const OUT=["外食","伙食","房租","水電瓦斯","電話網路","交通","日用品","寵物","娛樂訂閱","孝親費","保險","醫療","醫美","健身","頭髮","衣物","家電3C","旅行","紅包禮金","其他"];
 const IN=["薪水","獎金","副業","股息利息","其他收入"];
 const K={tx:"ledger.tx",b:"ledger.budget",ex:"ledger.lastExport",sy:"ledger.sync",q:"ledger.queue",rec:"ledger.recurring",rd:"ledger.recurringDone",rdirty:"ledger.recDirty"};
 const $=id=>document.getElementById(id);
@@ -315,7 +315,7 @@ function render(){
   banner()}
 
 function resetForm(){editing=null;$("amt").value="";$("nt").value="";$("save").textContent="記一筆";$("cancel").hidden=true;$("del").hidden=true;if(!$("dt").value)$("dt").value=today();valid()}
-const APPV="v11";
+const APPV="v14";
 const VT={add:"記帳",list:"明細",fx:"固定收支",set:"設定"};
 function show(v){document.querySelectorAll(".view").forEach(el=>el.classList.toggle("on",el.id==="v-"+v));document.querySelectorAll("nav.tabs button").forEach(b=>b.toggleAttribute("aria-current",b.dataset.v===v));if(document.querySelector("nav.tabs button[aria-current]"))document.querySelector("nav.tabs button[aria-current]").setAttribute("aria-current","page");$("vt").textContent=VT[v];document.querySelector(".mon").style.visibility=(v==="add"||v==="list")?"visible":"hidden";scrollTo(0,0)}
 function startEdit(id){const r=all.find(x=>x.id===id);if(!r)return;editing=r;setType(r.type);cat=r.cat;chips();
