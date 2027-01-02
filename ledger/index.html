@@ -94,7 +94,6 @@ input[type=date]{color-scheme:dark}
 .rr input,.rr select{background:var(--card)}
 .rr .x,.rr .on{min-height:46px;border:0;border-radius:12px;background:var(--card);font-size:14px}
 .rr .on[aria-pressed=true]{background:var(--pri);color:var(--prink);font-weight:600}
-.rh{display:none}
 .toast{position:fixed;left:50%;bottom:calc(84px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--pri);color:var(--prink);padding:10px 16px;border-radius:14px;display:none;gap:14px;align-items:center;z-index:6;max-width:92vw;font-weight:500}
 .toast.on{display:flex}.toast button{background:none;border:0;color:var(--prink);text-decoration:underline;min-height:36px;font-weight:700}
 nav.tabs{position:fixed;left:0;right:0;bottom:0;z-index:5;background:rgba(10,10,11,.92);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);border-top:1px solid var(--rule);padding:6px max(8px,env(safe-area-inset-left)) max(8px,env(safe-area-inset-bottom))}
@@ -153,7 +152,6 @@ nav.tabs button[aria-current=page]{color:var(--ink);font-weight:600}
   <section class="view" id="v-fx" aria-label="固定收支">
     <div class="card">
       <p class="hint">每月到了設定的日子會自動記一筆。分類選收入那組（例如薪水）就記成收入。改清單只影響之後的月份，已記好的不變；刪掉自動記的那筆，當月不會再補。</p>
-      <div class="rh"><span>分類</span><span>金額</span><span>每月幾號</span><span>啟用</span><span></span></div>
       <div class="rec" id="rec"></div>
       <div class="tools">
         <button class="ghost" type="button" id="rAdd">＋ 新增一項</button>
@@ -195,7 +193,6 @@ nav.tabs button[aria-current=page]{color:var(--ink);font-weight:600}
       </div>
       <p class="note" id="tnote"></p>
     </div>
-    <details id="bk" hidden></details><details id="fx" hidden></details>
   </section>
 </div>
 <nav class="tabs" aria-label="分頁"><div>
@@ -219,21 +216,25 @@ const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
 const load=(k,d)=>{try{const v=JSON.parse(localStorage.getItem(k));return v??d}catch{return d}};
 let all=load(K.tx,[]),budget=Object.assign({total:45000,eat:6000},load(K.b,{})),month=today().slice(0,7),type="out",cat="外食",editing=null,lastDel=null,tmr=null,canStore=true;
 if(!Array.isArray(all))all=[];
-let sync=load(K.sy,{});sync.recOK=load("ledger.recOK",0)===1;let queue=load(K.q,[]),busy=false,syncErr="";if(!Array.isArray(queue))queue=[];
+let sync=load(K.sy,{});sync.recOK=load("ledger.recOK",0)===1;let queue=load(K.q,[]),busy=null,syncErr="";if(!Array.isArray(queue))queue=[];
 function saveQ(){try{localStorage.setItem(K.q,JSON.stringify(queue))}catch{}}
-function enq(op,noFlush){const id=op.op==="delete"?op.id:op.row.id;queue=queue.filter(o=>(o.op==="delete"?o.id:o.row.id)!==id);queue.push(op);saveQ();if(!noFlush)flush()}
+// ids deleted here: a sheet read that started before the delete arrived must not bring them back
+const gone=new Set(queue.filter(o=>o.op==="delete").map(o=>o.id));
+function enq(op,noFlush){const id=op.op==="delete"?op.id:op.row.id;gone[op.op==="delete"?"add":"delete"](id);queue=queue.filter(o=>(o.op==="delete"?o.id:o.row.id)!==id);queue.push(op);saveQ();if(!noFlush)flush()}
 const up=(r,nf)=>enq({op:"upsert",row:{id:r.id,date:r.date,type:r.type,amount:r.amount,cat:r.cat,note:r.note||"",createdAt:r.createdAt||"",updatedAt:r.updatedAt||""}},nf);
 function syncLine(){const el=$("sync");if(!sync.url){el.textContent="";return}
   el.className="note"+(syncErr?" over-t":"");
-  el.textContent=syncErr==="bad_secret"?"同步密碼不對，請到下方「雲端同步」檢查。":queue.length?queue.length+" 筆等待同步"+(navigator.onLine?(syncErr?"（連不上試算表，稍後會再試）":"…"):"（目前沒有網路）"):"✓ 已同步到 Google 試算表"}
+  el.textContent=syncErr==="bad_secret"?"同步密碼不對，請到「設定」的 Google 試算表同步檢查。":queue.length?queue.length+" 筆等待同步"+(navigator.onLine?(syncErr?"（連不上試算表，稍後會再試）":"…"):"（目前沒有網路）"):"✓ 已同步到 Google 試算表"}
 function setRecOK(v){sync.recOK=v;try{localStorage.setItem("ledger.recOK",v?"1":"0")}catch{}}
 let recDirty=Number(load(K.rdirty,0))||0;
 function setDirty(v){recDirty=v;try{localStorage.setItem(K.rdirty,JSON.stringify(v))}catch{}}
-async function flush(){syncLine();const sendRec=recDirty&&sync.recOK;if(busy||!sync.url||(!queue.length&&!sendRec)||!navigator.onLine)return;busy=true;const batch=queue.slice(0,200);let ok=false;const ver=recDirty;
+// resolves when everything queued is sent, or at the first failure (then syncErr says why)
+function flush(){syncLine();return busy||(busy=send().finally(()=>{busy=null;syncLine();banner()}))}
+async function send(){const sendRec=recDirty&&sync.recOK;if(!sync.url||(!queue.length&&!sendRec)||!navigator.onLine)return;const batch=queue.slice(0,200);let ok=false;const ver=recDirty;
   const body={secret:sync.secret||"",ops:batch};if(sendRec)body.rec=rec.map(({id,cat,amount,day,on,note,start})=>({id,cat,amount,day,on,note,start}));
-  try{const r=await fetch(sync.url,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify(body)});const j=await r.json();
+  try{const r=await fetch(sync.url,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify(body),signal:AbortSignal.timeout?.(120000)});const j=await r.json();
     if(j&&j.ok){ok=true;syncErr="";queue=queue.filter(o=>!batch.includes(o));saveQ();if(sendRec&&recDirty===ver)setDirty(0)}else syncErr=(j&&j.error)||"err"}catch{syncErr="net"}
-  busy=false;syncLine();banner();if(ok&&(queue.length||(recDirty&&sync.recOK)))flush()}
+  syncLine();if(ok&&(queue.length||(recDirty&&sync.recOK)))return send()}
 async function pullRec(){if(!sync.url||!navigator.onLine)return;
   try{const r=await fetch(sync.url+(sync.url.includes("?")?"&":"?")+"action=getRec&secret="+encodeURIComponent(sync.secret||""));const j=await r.json();if(!j||!j.ok)return;
     setRecOK(Array.isArray(j.rec));
@@ -241,22 +242,24 @@ async function pullRec(){if(!sync.url||!navigator.onLine)return;
     if(recDirty||j.empty){if(j.empty&&rec.length&&!recDirty)setDirty(Date.now());flush();return}
     const m0=today().slice(0,7);const known=new Map(rec.map(x=>[x.id,x]));
     rec=j.rec.filter(x=>x&&String(x.cat)).map(x=>{const old=known.get(String(x.id));return{id:String(x.id),cat:(OUT.includes(String(x.cat))||IN.includes(String(x.cat)))?String(x.cat):"其他",amount:Math.max(0,Math.round(Number(x.amount)||0)),day:Math.min(31,Math.max(1,Math.round(Number(x.day)||1))),on:x.on!==false,note:String(x.note||""),start:/^\d{4}-\d{2}$/.test(String(x.start))?String(x.start):(old&&old.start)||m0}});
-    try{localStorage.setItem(K.rec,JSON.stringify(rec))}catch{}recRows();if(runRecurring())render()}catch{}}
+    try{localStorage.setItem(K.rec,JSON.stringify(rec))}catch{}recRows();autoRecurring()}catch{}}
 const SEED=[["房租",15000,1],["電話網路",899,1],["健身",1288,1]];
 let rec=load(K.rec,null),recDone=load(K.rd,{});
 if(!Array.isArray(rec)){const m0=today().slice(0,7);rec=SEED.map(([c,a,d],i)=>({id:"r"+i+uid(),cat:c,amount:a,day:d,note:"",on:true,start:m0}));try{localStorage.setItem(K.rec,JSON.stringify(rec))}catch{}}
 if(!recDone||typeof recDone!=="object")recDone={};
 const addM=(m,k)=>{let[y,mm]=m.split("-").map(Number);mm+=k;while(mm>12){mm-=12;y++}return y+"-"+pad(mm)};
-function runRecurring(){const t=today(),cur=t.slice(0,7);let n=0;
+// read the sheet first: a row added there (e.g. the real salary) must win over the fixed amount
+async function autoRecurring(){if(sync.url&&navigator.onLine&&runRecurring(true))try{await pullAll()}catch{}if(runRecurring())render()}
+function runRecurring(dry){const t=today(),cur=t.slice(0,7);let n=0;
   for(const r of rec){if(!r.on||!(r.amount>0))continue;let m=r.start||cur;let guard=0;
     while(m<=cur&&guard++<36){const[y,mm]=m.split("-").map(Number);const last=new Date(y,mm,0).getDate();const day=Math.min(Math.max(1,r.day|0||1),last);const date=m+"-"+pad(day);
       const key=r.id+"|"+m;
       if(date<=t&&!recDone[key]){const note=(r.note||"")+"（固定）";
         const rt=IN.includes(r.cat)?"in":"out";const dup=all.some(x=>x.type===rt&&x.cat===r.cat&&x.date.slice(0,7)===m&&String(x.note||"")===note);
-        if(!dup){const now=new Date().toISOString();const x={id:uid(),type:rt,amount:Math.round(r.amount),cat:r.cat,note,date,createdAt:now,updatedAt:now};all.push(x);up(x,true);n++}
-        recDone[key]=1}
+        if(!dup){if(dry)return 1;const now=new Date().toISOString();const x={id:uid(),type:rt,amount:Math.round(r.amount),cat:r.cat,note,date,createdAt:now,updatedAt:now};all.push(x);up(x,true);n++}
+        if(!dry)recDone[key]=1}
       m=addM(m,1)}}
-  if(n){persist();flush()}try{localStorage.setItem(K.rd,JSON.stringify(recDone))}catch{}return n}
+  if(dry)return 0;if(n){persist();flush()}try{localStorage.setItem(K.rd,JSON.stringify(recDone))}catch{}return n}
 function recRows(){$("rec").innerHTML=rec.map((r,i)=>`<div class="rr" data-i="${i}"><input class="nm" type="text" maxlength="40" placeholder="名稱，例如：管理費、薪水" aria-label="名稱" value="${esc(r.note||"")}"><select aria-label="分類"><optgroup label="支出">${OUT.map(c=>`<option${c===r.cat?" selected":""}>${esc(c)}</option>`).join("")}</optgroup><optgroup label="收入">${IN.map(c=>`<option${c===r.cat?" selected":""}>${esc(c)}</option>`).join("")}</optgroup></select><label class="am" style="font-size:12px">金額<input inputmode="numeric" aria-label="金額" value="${esc(r.amount)}"></label><label class="dy" style="font-size:12px">每月幾號<input inputmode="numeric" aria-label="每月幾號" value="${esc(r.day)}"></label><button type="button" class="on" aria-pressed="${!!r.on}" aria-label="啟用">${r.on?"開":"關"}</button><button type="button" class="x" aria-label="刪除這項">✕</button></div>`).join("")||`<p class="note">還沒有固定支出。</p>`}
 function readRows(){return [...$("rec").querySelectorAll(".rr")].map(el=>{const r=rec[+el.dataset.i];const nm=el.querySelector(".nm"),sel=el.querySelector("select"),a=el.querySelector(".am input"),d=el.querySelector(".dy input");return{...r,note:nm.value.trim().slice(0,40),cat:sel.value,amount:Math.max(0,Math.round(Number(a.value.replace(/[^0-9]/g,""))||0)),day:Math.min(31,Math.max(1,Math.round(Number(d.value)||1))),on:el.querySelector(".on").getAttribute("aria-pressed")==="true"}})}
 function persist(){try{localStorage.setItem(K.tx,JSON.stringify(all));return true}catch{canStore=false;banner();return false}}
@@ -271,7 +274,7 @@ function shift(k){let[y,m]=month.split("-").map(Number);m+=k;if(m<1){m=12;y--}if
 function banner(){const st=$("st");
   if(!canStore){st.textContent="這個瀏覽器不能存資料（可能是私密瀏覽模式），記的帳不會留下。";return}
   const last=load(K.ex,null);const days=last?Math.floor((Date.now()-new Date(last).getTime())/864e5):null;
-  if(sync.url&&!queue.length&&!syncErr){st.textContent="";return}
+  if(sync.url&&!syncErr){st.textContent="";return}
   if(all.length>=5&&(days===null||days>=7)){st.innerHTML=(days===null?"還沒備份過。":"已經 "+days+" 天沒備份。")+"資料只在這支手機裡，建議匯出一次。<button type='button' id='goBk'>去匯出</button>";
     $("goBk").onclick=()=>show("set")}
   else st.textContent=""}
@@ -314,8 +317,8 @@ function render(){
   $("today").innerHTML=ti.length?ti.map(r=>`<button type="button" class="it ${r.type==="in"?"in":""}" data-id="${esc(r.id)}"><span class="c">${esc(r.cat)}</span><span class="num">${r.type==="in"?"+":"−"}${fmt(r.amount)}</span><span class="n">${esc(r.note||"")}</span></button>`).join(""):`<p class="empty" style="padding:8px 0">今天還沒記帳</p>`;
   banner()}
 
-function resetForm(){editing=null;$("amt").value="";$("nt").value="";$("save").textContent="記一筆";$("cancel").hidden=true;$("del").hidden=true;if(!$("dt").value)$("dt").value=today();valid()}
-const APPV="v14";
+function resetForm(){if(editing){$("dt").value=today();setType("out")}editing=null;$("amt").value="";$("nt").value="";$("save").textContent="記一筆";$("cancel").hidden=true;$("del").hidden=true;if(!$("dt").value)$("dt").value=today();valid()}
+const APPV="v15";
 const VT={add:"記帳",list:"明細",fx:"固定收支",set:"設定"};
 function show(v){document.querySelectorAll(".view").forEach(el=>el.classList.toggle("on",el.id==="v-"+v));document.querySelectorAll("nav.tabs button").forEach(b=>b.toggleAttribute("aria-current",b.dataset.v===v));if(document.querySelector("nav.tabs button[aria-current]"))document.querySelector("nav.tabs button[aria-current]").setAttribute("aria-current","page");$("vt").textContent=VT[v];document.querySelector(".mon").style.visibility=(v==="add"||v==="list")?"visible":"hidden";scrollTo(0,0)}
 function startEdit(id){const r=all.find(x=>x.id===id);if(!r)return;editing=r;setType(r.type);cat=r.cat;chips();
@@ -329,8 +332,8 @@ $("f").addEventListener("submit",e=>{e.preventDefault();
   let rec;if(editing){rec=editing;Object.assign(rec,{type,amount,cat,note,date,updatedAt:now})}
   else{rec={id:uid(),type,amount,cat,note,date,createdAt:now,updatedAt:now};all.push(rec)}
   if(!persist())return;up(rec);
-  toast(editing?"已更新":(type==="in"?"已記收入 ":"已記支出 ")+fmt(amount),false);
-  resetForm();$("dt").value=date;if(date.slice(0,7)!==month){month=date.slice(0,7);mlabel()}render()});
+  const wasEdit=editing;toast(editing?"已更新":(type==="in"?"已記收入 ":"已記支出 ")+fmt(amount),false);
+  resetForm();if(!wasEdit)$("dt").value=date;if(date.slice(0,7)!==month){month=date.slice(0,7);mlabel()}render()});
 $("del").addEventListener("click",()=>{if(!editing)return;const r=editing;all=all.filter(x=>x!==r);persist();enq({op:"delete",id:r.id});lastDel=r;resetForm();render();toast("已刪除 "+r.cat+" "+fmt(r.amount),true)});
 $("undo").addEventListener("click",()=>{if(!lastDel)return;all.push(lastDel);persist();up(lastDel);lastDel=null;render();$("toast").classList.remove("on")});
 $("cancel").addEventListener("click",resetForm);
@@ -343,7 +346,7 @@ $("amt").addEventListener("input",()=>{$("amt").value=$("amt").value.replace(/[^
 $("dt").addEventListener("input",valid);
 $("prev").addEventListener("click",()=>shift(-1));$("next").addEventListener("click",()=>shift(1));
 $("saveB").addEventListener("click",()=>{budget={total:Math.max(0,Math.round(Number($("bTot").value)||0)),eat:Math.max(0,Math.round(Number($("bEat").value)||0))};
-  try{localStorage.setItem(K.b,JSON.stringify(budget));$("tnote").textContent="預算已儲存。"}catch{$("tnote").textContent="儲存失敗。"}render()});
+  try{localStorage.setItem(K.b,JSON.stringify(budget));toast("預算已儲存",false)}catch{toast("預算儲存失敗",false)}render()});
 
 const q=s=>/[",\n\r]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s;
 function toCSV(rows){return "日期,收入或支出,金額,類別,備註\n"+rows.slice().sort((a,b)=>a.date.localeCompare(b.date)||String(a.createdAt).localeCompare(String(b.createdAt))).map(r=>[r.date,r.type==="in"?"收入":"支出",r.amount,q(r.cat),q(r.note||"")].join(",")).join("\n")}
@@ -376,7 +379,11 @@ $("sSave").addEventListener("click",async()=>{const url=$("sUrl").value.trim(),s
     if(j.ok){syncErr="";setRecOK(!!j.rec);let n=null;try{n=await pullAll()}catch{}if(sync.recOK)pullRec();$("snote").textContent=(n?"已從試算表還原 "+n.add+" 筆"+(n.dup?"，清掉 "+n.dup+" 筆重複":"")+"。":"")+"連線成功！之後每一筆都會自動同步。";flush()}
     else{syncErr=j.error||"err";$("snote").textContent=j.error==="bad_secret"?"密碼跟程式碼裡的 SECRET 不一樣。":"連線失敗。"}}
   catch{$("snote").textContent="連不上，請確認網址正確、部署時「誰可以存取」選了「所有人」。"}syncLine()});
-$("sPush").addEventListener("click",()=>{if(!sync.url){$("snote").textContent="請先儲存同步設定。";return}all.forEach(r=>up(r,true));$("snote").textContent="已排入 "+all.length+" 筆，上傳中…";flush()});
+$("sPush").addEventListener("click",async()=>{if(!sync.url){$("snote").textContent="請先儲存同步設定。";return}const n=$("snote"),why=e=>(e==="bad_secret"?"密碼不對，請檢查同步密碼。":navigator.onLine?"連不上試算表。":"目前沒有網路。");
+  n.textContent="上傳中…";
+  try{await pullAll()}catch(e){n.textContent="上傳失敗："+why(e&&e.message)+"請稍後再按一次。";return} // newer rows in the sheet win, so nothing there is overwritten
+  all.forEach(r=>up(r,true));n.textContent="上傳中，共 "+all.length+" 筆…";await flush();
+  n.textContent=queue.length?"還有 "+queue.length+" 筆沒傳完："+why(syncErr)+"下次打開 App 會自動再傳。":"上傳完成，共 "+all.length+" 筆。"});
 async function pullAll(){
   const r=await fetch(sync.url+(sync.url.includes("?")?"&":"?")+"action=list&secret="+encodeURIComponent(sync.secret||""));const j=await r.json();
   if(!j.ok)throw new Error(j.error||"err");
@@ -385,7 +392,7 @@ async function pullAll(){
     if(!x.id||!dm||!(amt>0)){bad++;if(!badEx)badEx=JSON.stringify(x).slice(0,120);continue}
     x.date=dm[1]+"-"+pad(+dm[2])+"-"+pad(+dm[3]);x.amount=amt;
     const rec={id:String(x.id),date:String(x.date),type:x.type==="in"?"in":"out",amount:Math.round(Number(x.amount)),cat:String(x.cat||"其他"),note:String(x.note||""),createdAt:String(x.createdAt||""),updatedAt:String(x.updatedAt||"")};
-    remote.push(rec);const cur=byId.get(rec.id);if(!cur){all.push(rec);byId.set(rec.id,rec);add++}else if(rec.updatedAt>(cur.updatedAt||"")){Object.assign(cur,rec);upd++}}
+    remote.push(rec);const cur=byId.get(rec.id);if(!cur&&gone.has(rec.id))continue;if(!cur){all.push(rec);byId.set(rec.id,rec);add++}else if(rec.updatedAt>(cur.updatedAt||"")){Object.assign(cur,rec);upd++}}
   // auto-logged fixed items can be doubled after a reinstall: keep the earliest of each, remove the rest here and in the sheet
   const k=x=>[x.date,x.type,x.cat,x.amount,x.note].join("|"),keep=new Map();
   for(const x of all.slice().sort((a,b)=>String(a.createdAt).localeCompare(String(b.createdAt)))){if(!String(x.note).endsWith("（固定）"))continue;const key=k(x);
@@ -401,13 +408,16 @@ $("rec").addEventListener("click",e=>{const el=e.target.closest(".rr");if(!el)re
 $("rAdd").addEventListener("click",()=>{rec=readRows();rec.push({id:"r"+uid(),cat:"其他",amount:0,day:1,note:"",on:true,start:today().slice(0,7)});recRows()});
 $("rSave").addEventListener("click",()=>{rec=readRows();try{localStorage.setItem(K.rec,JSON.stringify(rec))}catch{}setDirty(Date.now());const n=runRecurring();render();flush();
   $("rnote").textContent="已儲存"+(sync.url?(sync.recOK?"，會同步到試算表的「固定支出」分頁。":"。要存到試算表，請先更新 Apps Script 程式。"):"。")+(n?"這個月已到期的 "+n+" 筆已經自動記上。":"")});
-document.addEventListener("visibilitychange",()=>{if(document.hidden)return;pullRec();if(runRecurring())render()});
+let seen=today();
+document.addEventListener("visibilitychange",()=>{if(document.hidden)return;const t=today();
+  if(t!==seen){if(!editing&&!$("amt").value)$("dt").value=t;if(month===seen.slice(0,7))month=t.slice(0,7);seen=t;mlabel();render()}
+  pullRec();autoRecurring()});
 recRows();
 $("sUrl").value=sync.url||"";$("sKey").value=sync.secret||"";
-runRecurring();mlabel();$("dt").value=today();chips();$("bTot").value=budget.total;$("bEat").value=budget.eat;render();
+mlabel();$("dt").value=today();chips();$("bTot").value=budget.total;$("bEat").value=budget.eat;render();
 try{localStorage.setItem("ledger.probe","1");localStorage.removeItem("ledger.probe")}catch{canStore=false;banner()}
 if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});
-flush();pullRec();
+flush();pullRec();autoRecurring();
 if("serviceWorker"in navigator){const had=!!navigator.serviceWorker.controller;let reloaded=false;
   navigator.serviceWorker.addEventListener("controllerchange",()=>{if(had&&!reloaded&&!editing&&!$("amt").value){reloaded=true;location.reload()}});
   navigator.serviceWorker.register("sw.js",{updateViaCache:"none"}).then(reg=>{const chk=()=>reg.update().catch(()=>{});document.addEventListener("visibilitychange",()=>{if(!document.hidden)chk()})}).catch(()=>{})}
